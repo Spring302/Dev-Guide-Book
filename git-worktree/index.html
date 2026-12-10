@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>에이전트 Git Worktree 동작 원리</title>
+<style>
+  :root {
+    --background: #ffffff;
+    --foreground: #171717;
+    --card: #f8fafc;
+    --card-foreground: #171717;
+    --primary: #171717;
+    --primary-foreground: #ffffff;
+    --secondary: #f1f5f9;
+    --secondary-foreground: #0f172a;
+    --muted: #f1f5f9;
+    --muted-foreground: #64748b;
+    --accent: #f1f5f9;
+    --accent-foreground: #0f172a;
+    --destructive: #ef4444;
+    --border: #e2e8f0;
+    --radius: 8px;
+    --chart-1: #2563eb;
+    --chart-2: #10b981;
+    --chart-3: #f59e0b;
+    --chart-4: #8b5cf6;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: #191919;
+      --foreground: #f1f5f9;
+      --card: #222222;
+      --card-foreground: #f1f5f9;
+      --primary: #f8fafc;
+      --primary-foreground: #0f172a;
+      --secondary: #2a2a2a;
+      --secondary-foreground: #e2e8f0;
+      --muted: #262626;
+      --muted-foreground: #94a3b8;
+      --accent: #2e2e2e;
+      --accent-foreground: #ffffff;
+      --destructive: #f87171;
+      --border: #333333;
+      --chart-1: #60a5fa;
+      --chart-2: #34d399;
+      --chart-3: #fbbf24;
+      --chart-4: #a78bfa;
+    }
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  body {
+    padding: 18px 20px 24px;
+    max-width: 980px;
+    margin: 0 auto;
+  }
+
+  .wt-root {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .wt-section-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .wt-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--foreground);
+    letter-spacing: -0.01em;
+  }
+
+  .wt-subtitle {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+
+  .wt-steps-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  @media (max-width: 640px) {
+    .wt-steps-bar {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  .wt-step-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--card-foreground);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .wt-step-btn:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .wt-step-btn.is-active {
+    border-color: var(--chart-1);
+    background: color-mix(in srgb, var(--chart-1) 12%, var(--card));
+    box-shadow: 0 0 0 1px var(--chart-1);
+  }
+
+  .wt-step-num {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+  }
+
+  .wt-step-btn.is-active .wt-step-num {
+    color: var(--chart-1);
+  }
+
+  .wt-step-label {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .wt-stage {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .wt-stage-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px dashed var(--border);
+  }
+
+  .wt-banner-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 240px;
+  }
+
+  .wt-banner-heading {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--foreground);
+  }
+
+  .wt-banner-desc {
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+
+  .wt-cmd-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    padding: 6px 10px;
+    border-radius: calc(var(--radius) - 2px);
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .wt-arch {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .wt-shared-git {
+    background: var(--background);
+    border: 2px solid var(--chart-4);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .wt-shared-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .wt-shared-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+  }
+
+  .wt-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .wt-badge-purple {
+    background: color-mix(in srgb, var(--chart-4) 16%, transparent);
+    color: var(--chart-4);
+  }
+
+  .wt-badge-blue {
+    background: color-mix(in srgb, var(--chart-1) 16%, transparent);
+    color: var(--chart-1);
+  }
+
+  .wt-badge-green {
+    background: color-mix(in srgb, var(--chart-2) 16%, transparent);
+    color: var(--chart-2);
+  }
+
+  .wt-badge-amber {
+    background: color-mix(in srgb, var(--chart-3) 18%, transparent);
+    color: var(--chart-3);
+  }
+
+  .wt-git-internals {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  @media (max-width: 600px) {
+    .wt-git-internals {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .wt-git-box {
+    background: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .wt-git-box-title {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 600;
+    font-size: 11.5px;
+    color: var(--foreground);
+    margin-bottom: 3px;
+  }
+
+  .wt-git-box-desc {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .wt-commits-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+
+  .wt-commit-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    transition: all 0.25s ease;
+  }
+
+  .wt-commit-dot.is-new {
+    border-color: var(--chart-2);
+    background: color-mix(in srgb, var(--chart-2) 16%, var(--background));
+    font-weight: 600;
+  }
+
+  .wt-commit-dot.is-merged {
+    border-color: var(--chart-4);
+    background: color-mix(in srgb, var(--chart-4) 16%, var(--background));
+    font-weight: 600;
+  }
+
+  .wt-connectors {
+    width: 100%;
+    height: 46px;
+    display: block;
+  }
+
+  .wt-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  @media (max-width: 720px) {
+    .wt-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .wt-card {
+    background: var(--background);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: opacity 0.25s ease, transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+
+  .wt-card.tone-main { border-top: 3px solid var(--chart-1); }
+  .wt-card.tone-a { border-top: 3px solid var(--chart-2); }
+  .wt-card.tone-b { border-top: 3px solid var(--chart-3); }
+
+  .wt-card.is-highlighted {
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--foreground) 10%, transparent);
+    transform: translateY(-2px);
+  }
+
+  .wt-card.is-removed {
+    opacity: 0.42;
+    border-style: dashed;
+  }
+
+  .wt-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .wt-card-role {
+    font-weight: 700;
+    font-size: 13.5px;
+  }
+
+  .wt-path {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    background: var(--muted);
+    padding: 4px 8px;
+    border-radius: 5px;
+    word-break: break-all;
+  }
+
+  .wt-files {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+
+  .wt-file-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+
+  .wt-file-item.is-pointer {
+    border-style: dashed;
+    border-color: var(--chart-4);
+    color: var(--chart-4);
+  }
+
+  .wt-file-item.is-edited {
+    border-color: var(--chart-2);
+    background: color-mix(in srgb, var(--chart-2) 12%, var(--card));
+  }
+
+  .wt-file-item.is-edited-amber {
+    border-color: var(--chart-3);
+    background: color-mix(in srgb, var(--chart-3) 14%, var(--card));
+  }
+
+  .wt-status-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .wt-status-ok {
+    background: color-mix(in srgb, var(--chart-2) 18%, transparent);
+    color: var(--chart-2);
+  }
+
+  .wt-status-edit {
+    background: color-mix(in srgb, var(--chart-3) 20%, transparent);
+    color: var(--chart-3);
+  }
+
+  .wt-status-info {
+    background: color-mix(in srgb, var(--chart-1) 16%, transparent);
+    color: var(--chart-1);
+  }
+
+  .wt-status-muted {
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .wt-card-footer {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+
+  .wt-table-wrap {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    overflow-x: auto;
+  }
+
+  table.wt-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    min-width: 520px;
+  }
+
+  .wt-table th, .wt-table td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .wt-table th {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted-foreground);
+    background: var(--muted);
+  }
+
+  .wt-table th:first-child { border-top-left-radius: 6px; }
+  .wt-table th:last-child { border-top-right-radius: 6px; }
+  .wt-table tr:last-child td { border-bottom: none; }
+  .wt-table tr.is-recommended td {
+    background: color-mix(in srgb, var(--chart-2) 9%, transparent);
+  }
+
+  .wt-pill-good { color: var(--chart-2); font-weight: 600; }
+  .wt-pill-bad { color: var(--destructive); font-weight: 600; }
+  .wt-pill-mid { color: var(--chart-3); font-weight: 600; }
+
+  .wt-nav-row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .wt-nav-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--foreground);
+    border-radius: calc(var(--radius) - 2px);
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+
+  .wt-nav-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .wt-nav-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .wt-nav-btn.primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+  }
+
+  .wt-nav-btn.primary:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+</style>
+</head>
+<body>
+<div class="wt-root">
+
+  <div>
+    <div class="wt-section-header">
+      <div class="wt-title">에이전트별 독립 Git Worktree 동작 흐름</div>
+      <div class="wt-subtitle">단계를 클릭해 .git 공유와 작업 공간 격리가 어떻게 일어나는지 확인하세요</div>
+    </div>
+
+    <div class="wt-steps-bar" role="tablist" aria-label="워크트리 동작 단계">
+      <button class="wt-step-btn is-active" data-step="0" role="tab" aria-selected="true">
+        <span class="wt-step-num">Step 1</span>
+        <span class="wt-step-label">워크트리 생성</span>
+      </button>
+      <button class="wt-step-btn" data-step="1" role="tab" aria-selected="false">
+        <span class="wt-step-num">Step 2</span>
+        <span class="wt-step-label">병렬 독립 작업</span>
+      </button>
+      <button class="wt-step-btn" data-step="2" role="tab" aria-selected="false">
+        <span class="wt-step-num">Step 3</span>
+        <span class="wt-step-label">커밋 공유</span>
+      </button>
+      <button class="wt-step-btn" data-step="3" role="tab" aria-selected="false">
+        <span class="wt-step-num">Step 4</span>
+        <span class="wt-step-label">병합 &amp; 정리</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="wt-stage">
+    <div class="wt-stage-banner">
+      <div class="wt-banner-text">
+        <div class="wt-banner-heading" id="stage-heading"></div>
+        <div class="wt-banner-desc" id="stage-desc"></div>
+      </div>
+      <code class="wt-cmd-pill" id="stage-cmd"></code>
+    </div>
+
+    <div class="wt-arch">
+      <div class="wt-shared-git">
+        <div class="wt-shared-header">
+          <div class="wt-shared-title">
+            <span>공유 Git 저장소 (단 1개만 존재)</span>
+            <span class="wt-badge wt-badge-purple">my-app/.git/</span>
+          </div>
+          <span class="wt-subtitle">히스토리·커밋·브랜치 메타데이터를 모든 워크트리가 공유</span>
+        </div>
+
+        <div class="wt-git-internals">
+          <div class="wt-git-box">
+            <div class="wt-git-box-title">objects/ (커밋·파일 데이터)</div>
+            <div class="wt-commits-row" id="git-objects"></div>
+          </div>
+          <div class="wt-git-box">
+            <div class="wt-git-box-title">refs/heads/ (브랜치 포인터)</div>
+            <div class="wt-commits-row" id="git-branches"></div>
+          </div>
+          <div class="wt-git-box">
+            <div class="wt-git-box-title">worktrees/ (각 공간의 HEAD·Index)</div>
+            <div class="wt-git-box-desc" id="git-wt-meta"></div>
+          </div>
+        </div>
+      </div>
+
+      <svg class="wt-connectors" viewBox="0 0 900 46" preserveAspectRatio="none" aria-hidden="true">
+        <line id="conn-main" x1="450" y1="0" x2="150" y2="46" stroke="var(--chart-1)" stroke-width="2" />
+        <line id="conn-a" x1="450" y1="0" x2="450" y2="46" stroke="var(--chart-2)" stroke-width="2" stroke-dasharray="5 4" />
+        <line id="conn-b" x1="450" y1="0" x2="750" y2="46" stroke="var(--chart-3)" stroke-width="2" stroke-dasharray="5 4" />
+      </svg>
+
+      <div class="wt-grid">
+        <div class="wt-card tone-main" id="card-main">
+          <div class="wt-card-top">
+            <span class="wt-card-role">메인 워크트리 (사용자)</span>
+            <span class="wt-badge wt-badge-blue">main</span>
+          </div>
+          <div class="wt-path">~/projects/my-app/</div>
+          <div class="wt-files" id="files-main"></div>
+          <div class="wt-card-footer">
+            <span id="footer-main"></span>
+          </div>
+        </div>
+
+        <div class="wt-card tone-a" id="card-a">
+          <div class="wt-card-top">
+            <span class="wt-card-role">워크트리 A (에이전트 1)</span>
+            <span class="wt-badge wt-badge-green">feat/login</span>
+          </div>
+          <div class="wt-path">~/worktrees/my-app-login/</div>
+          <div class="wt-files" id="files-a"></div>
+          <div class="wt-card-footer">
+            <span id="footer-a"></span>
+          </div>
+        </div>
+
+        <div class="wt-card tone-b" id="card-b">
+          <div class="wt-card-top">
+            <span class="wt-card-role">워크트리 B (에이전트 2)</span>
+            <span class="wt-badge wt-badge-amber">fix/pay</span>
+          </div>
+          <div class="wt-path">~/worktrees/my-app-pay/</div>
+          <div class="wt-files" id="files-b"></div>
+          <div class="wt-card-footer">
+            <span id="footer-b"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wt-nav-row">
+      <button class="wt-nav-btn" id="btn-prev">이전</button>
+      <button class="wt-nav-btn primary" id="btn-next">다음 단계 →</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="wt-section-header">
+      <div class="wt-title">왜 별도 Clone이나 브랜치 전환 대신 Worktree를 쓸까?</div>
+      <div class="wt-subtitle">멀티 에이전트 / 프로젝트 병렬 작업 기준 비교</div>
+    </div>
+    <div class="wt-table-wrap">
+      <table class="wt-table">
+        <thead>
+          <tr>
+            <th>방식</th>
+            <th>동시 작업 (충돌 방지)</th>
+            <th>디스크·생성 속도</th>
+            <th>로컬 커밋 공유</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>단일 폴더 + 브랜치 전환</strong></td>
+            <td><span class="wt-pill-bad">불가</span> (파일 덮어쓰기·stash 필요)</td>
+            <td><span class="wt-pill-good">최소</span> (폴더 1개)</td>
+            <td><span class="wt-pill-good">즉시</span></td>
+          </tr>
+          <tr>
+            <td><strong>별도 git clone 복제</strong></td>
+            <td><span class="wt-pill-good">완전 격리</span></td>
+            <td><span class="wt-pill-bad">느림·무거움</span> (.git 전체 복제)</td>
+            <td><span class="wt-pill-mid">간접</span> (push/fetch 필요)</td>
+          </tr>
+          <tr class="is-recommended">
+            <td><strong>Git Worktree (에이전트 방식)</strong></td>
+            <td><span class="wt-pill-good">완전 격리</span> (각자 독립 폴더·빌드)</td>
+            <td><span class="wt-pill-good">빠름·가벼움</span> (.git 1개 공유)</td>
+            <td><span class="wt-pill-good">즉시</span> (같은 .git에 기록)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const steps = [
+    {
+      heading: "1. 에이전트 시작 시 새 폴더와 브랜치를 즉시 생성",
+      desc: "전체 저장소를 다시 clone하지 않고, 기존 .git을 가리키는 경량 포인터 파일(.git)과 새 작업 폴더만 만듭니다.",
+      cmd: "git worktree add ../my-app-login -b feat/login",
+      objects: [
+        { label: "c1 (init)", cls: "" },
+        { label: "c2 (base)", cls: "" }
+      ],
+      branches: [
+        { label: "main → c2", cls: "" },
+        { label: "feat/login → c2", cls: "is-new" },
+        { label: "fix/pay → c2", cls: "is-new" }
+      ],
+      wtMeta: "login/HEAD, pay/HEAD 등록됨 (각자 독립 Index 보유)",
+      highlight: ["card-a", "card-b"],
+      removed: [],
+      files: {
+        main: [
+          { name: ".git/ (실제 저장소)", tag: "원본", tagCls: "wt-status-info", itemCls: "" },
+          { name: "src/app.ts", tag: "유지", tagCls: "wt-status-muted", itemCls: "" },
+          { name: "src/auth.ts", tag: "유지", tagCls: "wt-status-muted", itemCls: "" }
+        ],
+        a: [
+          { name: ".git → my-app/.git", tag: "포인터", tagCls: "wt-status-info", itemCls: "is-pointer" },
+          { name: "src/auth.ts", tag: "체크아웃", tagCls: "wt-status-ok", itemCls: "" },
+          { name: "src/pay.ts", tag: "체크아웃", tagCls: "wt-status-muted", itemCls: "" }
+        ],
+        b: [
+          { name: ".git → my-app/.git", tag: "포인터", tagCls: "wt-status-info", itemCls: "is-pointer" },
+          { name: "src/auth.ts", tag: "체크아웃", tagCls: "wt-status-muted", itemCls: "" },
+          { name: "src/pay.ts", tag: "체크아웃", tagCls: "wt-status-ok", itemCls: "" }
+        ]
+      },
+      footers: {
+        main: "사용자 작업 공간은 전혀 영향 없음",
+        a: "에이전트 1 전용 폴더 준비 완료",
+        b: "에이전트 2 전용 폴더 준비 완료"
+      }
+    },
+    {
+      heading: "2. 각자 독립된 파일 시스템에서 동시에 코드 수정·테스트",
+      desc: "사용자가 main을 보거나 수정하는 동안, 두 에이전트가 서로 다른 파일을 편집하고 각자 테스트를 돌려도 충돌하지 않습니다.",
+      cmd: "npm test  # 각 워크트리 폴더에서 독립 실행",
+      objects: [
+        { label: "c1 (init)", cls: "" },
+        { label: "c2 (base)", cls: "" }
+      ],
+      branches: [
+        { label: "main → c2", cls: "" },
+        { label: "feat/login → c2", cls: "" },
+        { label: "fix/pay → c2", cls: "" }
+      ],
+      wtMeta: "각 워크트리의 staging(Index)이 분리되어 서로 간섭 없음",
+      highlight: ["card-main", "card-a", "card-b"],
+      removed: [],
+      files: {
+        main: [
+          { name: ".git/ (실제 저장소)", tag: "원본", tagCls: "wt-status-info", itemCls: "" },
+          { name: "README.md", tag: "사용자 편집중", tagCls: "wt-status-info", itemCls: "" },
+          { name: "src/auth.ts", tag: "깨끗함", tagCls: "wt-status-muted", itemCls: "" }
+        ],
+        a: [
+          { name: ".git → my-app/.git", tag: "포인터", tagCls: "wt-status-info", itemCls: "is-pointer" },
+          { name: "src/auth.ts", tag: "수정중 (+42)", tagCls: "wt-status-ok", itemCls: "is-edited" },
+          { name: "auth.test.ts", tag: "테스트 통과", tagCls: "wt-status-ok", itemCls: "is-edited" }
+        ],
+        b: [
+          { name: ".git → my-app/.git", tag: "포인터", tagCls: "wt-status-info", itemCls: "is-pointer" },
+          { name: "src/pay.ts", tag: "버그 수정중", tagCls: "wt-status-edit", itemCls: "is-edited-amber" },
+          { name: "pay.test.ts", tag: "테스트 통과", tagCls: "wt-status-edit", itemCls: "is-edited-amber" }
+        ]
+      },
+      footers: {
+        main: "git stash 없이 편하게 작업 지속",
+        a: "독립 빌드·테스트 실행 중",
+        b: "독립 빌드·테스트 실행 중"
+      }
+    },
+    {
+      heading: "3. 에이전트가 커밋하면 공유 .git 저장소에 즉시 기록",
+      desc: "각 워크트리에서 git commit을 실행하면, 새 커밋 객체가 중앙 .git에 바로 저장되어 메인 워크트리에서도 즉시 조회됩니다.",
+      cmd: "git commit -m 'feat: add OAuth login'",
+      objects: [
+        { label: "c1", cls: "" },
+        { label: "c2", cls: "" },
+        { label: "c3 (login)", cls: "is-new" },
+        { label: "c4 (pay fix)", cls: "is-new" }
+      ],
+      branches: [
+        { label: "main → c2", cls: "" },
+        { label: "feat/login → c3", cls: "is-new" },
+        { label: "fix/pay → c4", cls: "is-new" }
+      ],
+      wtMeta: "원격 push 없이도 메인에서 git diff main..feat/login 가능",
+      highlight: ["card-a", "card-b"],
+      removed: [],
+      files: {
+        main: [
+          { name: ".git/ (c3, c4 수신됨)", tag: "자동 공유", tagCls: "wt-status-ok", itemCls: "" },
+          { name: "README.md", tag: "유지", tagCls: "wt-status-muted", itemCls: "" },
+          { name: "src/auth.ts", tag: "아직 c2", tagCls: "wt-status-muted", itemCls: "" }
+        ],
+        a: [
+          { name: ".git → my-app/.git", tag: "c3 기록 완료", tagCls: "wt-status-ok", itemCls: "is-pointer" },
+          { name: "src/auth.ts", tag: "커밋됨", tagCls: "wt-status-ok", itemCls: "is-edited" },
+          { name: "auth.test.ts", tag: "커밋됨", tagCls: "wt-status-ok", itemCls: "is-edited" }
+        ],
+        b: [
+          { name: ".git → my-app/.git", tag: "c4 기록 완료", tagCls: "wt-status-ok", itemCls: "is-pointer" },
+          { name: "src/pay.ts", tag: "커밋됨", tagCls: "wt-status-edit", itemCls: "is-edited-amber" },
+          { name: "pay.test.ts", tag: "커밋됨", tagCls: "wt-status-edit", itemCls: "is-edited-amber" }
+        ]
+      },
+      footers: {
+        main: "리뷰 준비 완료 (git log feat/login)",
+        a: "작업 완료 · 리뷰 대기",
+        b: "작업 완료 · 리뷰 대기"
+      }
+    },
+    {
+      heading: "4. 메인 브랜치로 병합 후 임시 워크트리 폴더 삭제",
+      desc: "결과물을 검토해 main에 merge한 뒤, 임시 워크트리만 제거하면 커밋 히스토리는 남고 디스크는 깔끔하게 정리됩니다.",
+      cmd: "git merge feat/login && git worktree remove ../my-app-login",
+      objects: [
+        { label: "c1", cls: "" },
+        { label: "c2", cls: "" },
+        { label: "c3", cls: "" },
+        { label: "c4", cls: "" },
+        { label: "c5 (merge)", cls: "is-merged" }
+      ],
+      branches: [
+        { label: "main → c5", cls: "is-merged" }
+      ],
+      wtMeta: "임시 워크트리 메타데이터 정리 완료 (메인만 유지)",
+      highlight: ["card-main"],
+      removed: ["card-a", "card-b"],
+      files: {
+        main: [
+          { name: ".git/ (모든 이력 보존)", tag: "병합 완료", tagCls: "wt-status-ok", itemCls: "" },
+          { name: "src/auth.ts", tag: "로그인 반영", tagCls: "wt-status-ok", itemCls: "is-edited" },
+          { name: "src/pay.ts", tag: "버그 수정 반영", tagCls: "wt-status-ok", itemCls: "is-edited" }
+        ],
+        a: [
+          { name: "폴더 삭제됨", tag: "정리 완료", tagCls: "wt-status-muted", itemCls: "" }
+        ],
+        b: [
+          { name: "폴더 삭제됨", tag: "정리 완료", tagCls: "wt-status-muted", itemCls: "" }
+        ]
+      },
+      footers: {
+        main: "최종 코드가 안전하게 main에 통합됨",
+        a: "임시 공간 회수됨",
+        b: "임시 공간 회수됨"
+      }
+    }
+  ];
+
+  let current = 0;
+
+  function renderChips(containerId, items) {
+    document.getElementById(containerId).innerHTML = items
+      .map(i => `<span class="wt-commit-dot ${i.cls}">${i.label}</span>`)
+      .join("");
+  }
+
+  function renderFiles(containerId, items) {
+    document.getElementById(containerId).innerHTML = items
+      .map(f => `
+        <div class="wt-file-item ${f.itemCls}">
+          <span>${f.name}</span>
+          <span class="wt-status-tag ${f.tagCls}">${f.tag}</span>
+        </div>
+      `)
+      .join("");
+  }
+
+  function renderStep(idx) {
+    current = idx;
+    const s = steps[idx];
+
+    document.getElementById("stage-heading").textContent = s.heading;
+    document.getElementById("stage-desc").textContent = s.desc;
+    document.getElementById("stage-cmd").textContent = s.cmd;
+    document.getElementById("git-wt-meta").textContent = s.wtMeta;
+
+    renderChips("git-objects", s.objects);
+    renderChips("git-branches", s.branches);
+
+    renderFiles("files-main", s.files.main);
+    renderFiles("files-a", s.files.a);
+    renderFiles("files-b", s.files.b);
+
+    document.getElementById("footer-main").textContent = s.footers.main;
+    document.getElementById("footer-a").textContent = s.footers.a;
+    document.getElementById("footer-b").textContent = s.footers.b;
+
+    ["card-main", "card-a", "card-b"].forEach(id => {
+      const card = document.getElementById(id);
+      card.classList.toggle("is-highlighted", s.highlight.includes(id));
+      card.classList.toggle("is-removed", s.removed.includes(id));
+    });
+
+    document.getElementById("conn-a").setAttribute("opacity", s.removed.includes("card-a") ? "0.25" : "1");
+    document.getElementById("conn-b").setAttribute("opacity", s.removed.includes("card-b") ? "0.25" : "1");
+
+    document.querySelectorAll(".wt-step-btn").forEach((btn, i) => {
+      const active = i === idx;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+
+    document.getElementById("btn-prev").disabled = idx === 0;
+    document.getElementById("btn-next").textContent =
+      idx === steps.length - 1 ? "처음부터 다시 보기 ↺" : "다음 단계 →";
+  }
+
+  document.querySelectorAll(".wt-step-btn").forEach(btn => {
+    btn.addEventListener("click", () => renderStep(Number(btn.dataset.step)));
+  });
+
+  document.getElementById("btn-prev").addEventListener("click", () => {
+    if (current > 0) renderStep(current - 1);
+  });
+
+  document.getElementById("btn-next").addEventListener("click", () => {
+    renderStep(current < steps.length - 1 ? current + 1 : 0);
+  });
+
+  renderStep(0);
+</script>
+</body>
+</html>
